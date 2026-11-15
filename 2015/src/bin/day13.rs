@@ -29,23 +29,29 @@ fn parse_input(input: &str) -> Vec<Happiness> {
 }
 
 fn best_arrangement(happiness: &[Happiness], names: &[String]) -> isize {
-    names
-        .iter()
-        .permutations(names.len())
+    let n = names.len();
+    let index = |name: &String| names.iter().position(|x| x == name).unwrap();
+    // pair[i][j]: combined happiness of i and j sitting side by side.
+    let mut pair = vec![vec![0isize; n]; n];
+    for h in happiness {
+        let (i, j) = (index(&h.person1), index(&h.person2));
+        pair[i][j] += h.value;
+        pair[j][i] += h.value;
+    }
+    let Some((first, rest)) = (0..n).collect::<Vec<_>>().split_first().map(|(f, r)| (*f, r.to_vec()))
+    else {
+        return 0;
+    };
+    // The table is circular, so fix one person's seat and permute the others.
+    let len = rest.len();
+    rest.into_iter()
+        .permutations(len)
         .map(|perm| {
-            (0..perm.len())
-                .map(|i| {
-                    let p1 = perm[i];
-                    let p2 = perm[(i + 1) % perm.len()];
-                    happiness
-                        .iter()
-                        .filter(|h| {
-                            (&h.person1 == p1 && &h.person2 == p2)
-                                || (&h.person1 == p2 && &h.person2 == p1)
-                        })
-                        .map(|h| h.value)
-                        .sum::<isize>()
-                })
+            let seats = std::iter::once(first).chain(perm);
+            seats
+                .clone()
+                .zip(seats.cycle().skip(1))
+                .map(|(a, b)| pair[a][b])
                 .sum::<isize>()
         })
         .max()
