@@ -4,39 +4,37 @@ use itertools::Itertools;
 const DAY: u8 = 1;
 
 fn parse_input(input: &str) -> Vec<i64> {
-    //    input.lines().collect()
     nums(input)
 }
 
 fn freq_pairs(data: &[i64]) -> Vec<(i64, usize)> {
-    let map = data.iter().counts();
-    let mut entries = map
+    let mut entries: Vec<_> = data
+        .iter()
+        .counts()
         .into_iter()
-        .map(|(value, count)| (*value, count))
-        .collect::<Vec<_>>();
-    entries.sort_unstable_by_key(|a| std::cmp::Reverse(a.1));
+        .map(|(v, c)| (*v, c))
+        .collect();
+    entries.sort_unstable_by_key(|&(v, c)| (std::cmp::Reverse(c), v));
     entries
 }
 
 fn solve_p1(input: &str) -> i64 {
     let data = parse_input(input);
-    let top_3 = freq_pairs(&data)
+    freq_pairs(&data)
         .into_iter()
         .take(3)
         .map(|(value, _)| value)
-        .collect::<Vec<_>>();
-    top_3.iter().product::<i64>()
+        .product::<i64>()
 }
 
 fn solve_p2(input: &str) -> i64 {
     let data = parse_input(input);
-    let bottom_3 = freq_pairs(&data)
+    freq_pairs(&data)
         .into_iter()
         .rev()
         .take(3)
         .map(|(value, _)| value)
-        .collect::<Vec<_>>();
-    bottom_3.iter().product::<i64>()
+        .product::<i64>()
 }
 
 fn main() {
