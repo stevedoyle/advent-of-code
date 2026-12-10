@@ -1,6 +1,7 @@
 use aoc2026::*;
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
+use std::collections::{BinaryHeap, HashMap, VecDeque};
+use std::hash::{BuildHasherDefault, Hasher};
 
 const DAY: u8 = 10;
 
@@ -129,80 +130,160 @@ fn solve_p1(input: &str) -> usize {
     parse_input(input).iter().map(min_moves).product()
 }
 
-/// Broadcast one instruction to every robot. Robots are resolved front-most first; a robot
-/// moves only if its target is open and unoccupied at that moment. Returns sorted positions.
-fn broadcast(grid: &Grid<Tile>, robots: &[Point], dir: Point) -> Vec<Point> {
-    let mut order = robots.to_vec();
-    order.sort_by_key(|p| Reverse(p.x * dir.x + p.y * dir.y));
-    let mut occupied: HashSet<Point> = robots.iter().copied().collect();
-    let mut next: Vec<Point> = order
-        .into_iter()
-        .map(|p| {
-            let target = p + dir;
-            if grid.get(target) == Some(&Tile::Open) && !occupied.contains(&target) {
-                occupied.remove(&p);
-                occupied.insert(target);
+/// Most robots per region the compact search state supports.
+const MAX_ROBOTS: usize = 16;
+
+/// Sorted robot cell indices (`y * width + x`), padded with `u16::MAX`.
+type State = [u16; MAX_ROBOTS];
+
+/// Cheap multiplicative hasher (FxHash-style); states are small fixed arrays of integers.
+#[derive(Default, Clone, Copy)]
+struct FxHasher(u64);
+
+impl Hasher for FxHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u64(b as u64);
+        }
+    }
+    fn write_u16(&mut self, n: u16) {
+        self.write_u64(n as u64);
+    }
+    fn write_usize(&mut self, n: usize) {
+        self.write_u64(n as u64);
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+type FxMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
+
+/// A region flattened for fast simulation: cells are indices, moves are table lookups.
+struct Board {
+    /// `neighbors[cell][dir]` is the open cell reached by moving `DIRS4[dir]`, or `NONE`.
+    neighbors: Vec<[u16; 4]>,
+    /// Shortest distance from each cell to its nearest shelter (`u16::MAX` if unreachable).
+    to_shelter: Vec<u16>,
+    robots: usize,
+}
+
+const NONE: u16 = u16::MAX;
+
+impl Board {
+    fn new(region: &Region) -> Self {
+        let grid = &region.grid;
+        assert!(region.robots.len() <= MAX_ROBOTS, "too many robots");
+        assert!(grid.cells.len() < NONE as usize, "grid too large");
+        let index = |p: Point| (p.y * grid.width + p.x) as usize;
+        let mut neighbors = vec![[NONE; 4]; grid.cells.len()];
+        for p in grid.points().filter(|&p| grid[p] == Tile::Open) {
+            for (d, dir) in DIRS4.iter().enumerate() {
+                let n = p + *dir;
+                if grid.get(n) == Some(&Tile::Open) {
+                    neighbors[index(p)][d] = index(n) as u16;
+                }
+            }
+        }
+        let mut to_shelter = vec![u16::MAX; grid.cells.len()];
+        let mut queue = VecDeque::new();
+        for &s in &region.shelters {
+            to_shelter[index(s)] = 0;
+            queue.push_back(index(s));
+        }
+        while let Some(c) = queue.pop_front() {
+            for &n in neighbors[c].iter().filter(|&&n| n != NONE) {
+                if to_shelter[n as usize] == u16::MAX {
+                    to_shelter[n as usize] = to_shelter[c] + 1;
+                    queue.push_back(n as usize);
+                }
+            }
+        }
+        Board { neighbors, to_shelter, robots: region.robots.len() }
+    }
+
+    fn state(&self, points: &[Point], width: i64) -> State {
+        let mut state = [NONE; MAX_ROBOTS];
+        for (slot, p) in state.iter_mut().zip(points) {
+            *slot = (p.y * width + p.x) as u16;
+        }
+        state[..points.len()].sort_unstable();
+        state
+    }
+
+    /// Admissible lower bound: the farthest any robot is from its nearest shelter.
+    fn heuristic(&self, state: &State) -> usize {
+        state[..self.robots]
+            .iter()
+            .map(|&c| self.to_shelter[c as usize] as usize)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Broadcast one instruction (`dir` indexes `DIRS4`). Robots are resolved front-most first;
+    /// a robot moves only if its target is open and unoccupied at that moment.
+    /// `occupied` is scratch space of one flag per cell, all false on entry and exit.
+    fn broadcast(&self, state: &State, dir: usize, occupied: &mut [bool]) -> State {
+        let n = self.robots;
+        for &c in &state[..n] {
+            occupied[c as usize] = true;
+        }
+        // Cells are row-major, so "front-most first" is descending index for right/down and
+        // ascending for up/left. Robots only ever block others along their own line of travel.
+        let descending = matches!(DIRS4[dir], Point::RIGHT | Point::DOWN);
+        let mut next = [NONE; MAX_ROBOTS];
+        for i in 0..n {
+            let c = state[if descending { n - 1 - i } else { i }];
+            let target = self.neighbors[c as usize][dir];
+            next[i] = if target != NONE && !occupied[target as usize] {
+                occupied[c as usize] = false;
+                occupied[target as usize] = true;
                 target
             } else {
-                p
-            }
-        })
-        .collect();
-    next.sort();
-    next
+                c
+            };
+        }
+        for &c in &next[..n] {
+            occupied[c as usize] = false;
+        }
+        next[..n].sort_unstable();
+        next
+    }
 }
 
 /// Fewest broadcast instructions to put every robot on a shelter at the same time.
 ///
 /// A* over sorted robot-position tuples. The heuristic is the largest distance from any robot
-/// to its nearest shelter (multi-source BFS ignoring robots): each instruction moves a robot
-/// at most one tile, so it never overestimates.
+/// to its nearest shelter: each instruction moves a robot at most one tile, so it never
+/// overestimates.
 fn min_broadcast_moves(region: &Region) -> usize {
-    let grid = &region.grid;
-    let mut to_shelter: Grid<Option<usize>> = Grid::new(grid.width, grid.height, None);
-    let mut queue = VecDeque::new();
-    for &s in &region.shelters {
-        to_shelter[s] = Some(0);
-        queue.push_back(s);
-    }
-    while let Some(p) = queue.pop_front() {
-        let d = to_shelter[p].unwrap();
-        for n in p.neighbors4() {
-            if grid.get(n) == Some(&Tile::Open) && to_shelter[n].is_none() {
-                to_shelter[n] = Some(d + 1);
-                queue.push_back(n);
-            }
-        }
-    }
-    let heuristic = |robots: &[Point]| {
-        robots
-            .iter()
-            .map(|&p| to_shelter[p].unwrap_or(UNREACHABLE))
-            .max()
-            .unwrap_or(0)
-    };
+    let board = Board::new(region);
+    let width = region.grid.width;
+    let start = board.state(&region.robots, width);
+    let goal = board.state(&region.shelters, width);
 
-    let mut start = region.robots.clone();
-    start.sort();
-    let mut goal = region.shelters.clone();
-    goal.sort();
-
-    let mut best: HashMap<Vec<Point>, usize> = HashMap::from([(start.clone(), 0)]);
-    let mut heap = BinaryHeap::from([(Reverse(heuristic(&start)), Reverse(0), start)]);
-    while let Some((_, Reverse(cost), state)) = heap.pop() {
+    let mut occupied = vec![false; board.neighbors.len()];
+    let mut best: FxMap<State, usize> = FxMap::default();
+    best.insert(start, 0);
+    // Max-heap: smallest f first, then deepest g.
+    let mut heap = BinaryHeap::from([(Reverse(board.heuristic(&start)), 0usize, start)]);
+    while let Some((_, cost, state)) = heap.pop() {
         if state == goal {
             return cost;
         }
         if best[&state] < cost {
             continue;
         }
-        for dir in DIRS4 {
-            let next = broadcast(grid, &state, dir);
+        for dir in 0..4 {
+            let next = board.broadcast(&state, dir, &mut occupied);
             if next == state || best.get(&next).is_some_and(|&c| c <= cost + 1) {
                 continue;
             }
-            best.insert(next.clone(), cost + 1);
-            heap.push((Reverse(cost + 1 + heuristic(&next)), Reverse(cost + 1), next));
+            best.insert(next, cost + 1);
+            heap.push((Reverse(cost + 1 + board.heuristic(&next)), cost + 1, next));
         }
     }
     panic!("no way to shelter every robot");
@@ -291,7 +372,16 @@ mod tests {
 
     fn step(map: &str, dir: Point) -> Vec<Point> {
         let r = parse_region(map);
-        broadcast(&r.grid, &r.robots, dir)
+        let board = Board::new(&r);
+        let w = r.grid.width;
+        let d = DIRS4.iter().position(|&x| x == dir).unwrap();
+        let mut occupied = vec![false; board.neighbors.len()];
+        let next = board.broadcast(&board.state(&r.robots, w), d, &mut occupied);
+        assert!(occupied.iter().all(|&o| !o), "scratch must be left clean");
+        next[..r.robots.len()]
+            .iter()
+            .map(|&c| Point::new(c as i64 % w, c as i64 / w))
+            .collect()
     }
 
     #[test]
