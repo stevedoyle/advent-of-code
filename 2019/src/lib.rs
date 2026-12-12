@@ -10,6 +10,7 @@ use std::str::FromStr;
 use std::time::Instant;
 
 pub mod grid;
+pub mod intcode;
 pub mod point;
 
 pub use grid::Grid;

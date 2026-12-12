@@ -7,6 +7,7 @@ Solutions for [Advent of Code 2019](https://adventofcode.com/2019) in Rust (edit
 - `src/lib.rs` — input reading, `run()` with timing, parsing helpers (`parse_lines`, `nums`)
 - `src/point.rs` — `Point { x, y }` with `+ - * neg`, directions, turning
 - `src/grid.rs` — flat `Grid<T>` indexed by `Point`
+- `src/intcode.rs` — the Intcode computer
 - `src/bin/dayNN.rs` — one binary per day (auto-discovered by Cargo)
 - `templates/day.rs` — starting point for each day
 - `inputs/` — `dayNN.txt` (gitignored) and `dayNN_test.txt` / `dayNN_testN.txt` (committed)
