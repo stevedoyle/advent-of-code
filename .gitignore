@@ -6,4 +6,7 @@ target
 input*.txt
 day??.txt
 .DS_Store
-inputs
+# Puzzle inputs stay private; test inputs (worked examples) are committed.
+**/inputs/*
+!**/inputs/.gitkeep
+!**/inputs/day??_test*.txt
